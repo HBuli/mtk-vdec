@@ -1,4 +1,6 @@
-# mtkdec — MT6991 (mtk-vcodec v2) V4L2 硬件解码最小实现
+# mtkdec — MT6991 (mtk-vcodec v2) V4L2 硬件解码 + VA-API 驱动
+
+> 完整的实现过程、思路、产物、效果与全部踩坑记录：[`docs/implementation.md`](docs/implementation.md)
 
 2026-12-31。在平板容器里用 `/dev/video3`（stateful decoder）硬解 H.264 Annex-B → Y4M。
 
@@ -13,6 +15,7 @@
 - `samples/test_640x360_30f.h264` —— 30 帧测试流（ffmpeg testsrc, libx264）
 - `tools/mt21s2nv12.py` —— 早期用来校验 M21S tile 布局的 Python 版转换
 - `docs/frame10.png` —— 硬解出的第 10 帧（经本程序转换）
+- `docs/implementation.md` —— 整个项目的实现过程、思路与踩坑全记录
 
 ## 踩过的关键点（顺序很重要）
 1. **解码器默认输出压缩帧 N12H（HyFBC）**。必须在 `OUTPUT S_FMT` **之后**把
@@ -32,7 +35,7 @@
 ## VA-API 驱动（`va/`）
 
 `va/mtk_va.c` 单文件 VA-API 驱动，把 `/dev/video3` 的 V4L2 stateful 解码包成 VA-API
-（H.264 VLD + HEVC Main VLD）。ffmpeg `-hwaccel vaapi` 解 1080p/640p 与软解 **NV12 逐字节一致**。
+（H.264 VLD + HEVC Main VLD + AV1 Main VLD）。ffmpeg `-hwaccel vaapi` 解 1080p/640p 与软解 **NV12 逐字节一致**，Firefox/Zen 播三种格式均硬解。
 用法、踩坑与浏览器现状见 [`va/README.md`](va/README.md)。
 
 ```sh
@@ -42,7 +45,7 @@ LIBVA_DRIVER_NAME=mtk_va LIBVA_DRIVERS_PATH=$PWD ffmpeg -hwaccel vaapi -hwaccel_
 
 ## 尚未做
 - GStreamer 插件：`gst v4l2h264dec` 不认识 N12H / M21S，且 `extra-controls` 下发的时机偏早。
-- HEVC/VP9/AV1、10bit（P010H）用例。
+- VP9、HEVC Main10（10bit / P010H）。
 - 直接给 Mali 采样 tile（省掉 CPU 重排）。
 
 ## 相关资料
