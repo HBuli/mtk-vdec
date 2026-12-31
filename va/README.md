@@ -49,7 +49,7 @@ md5sum va.yuv sw.yuv
 | 浏览器 | 结论 |
 |---|---|
 | Arch chromium 159 | 该包 `use_vaapi=false` 编译，二进制里没有 VA-API 代码，走不了本驱动 |
-| Firefox/Zen | `mfxtest vaapi` 探针经本驱动返回 `VAAPI_SUPPORTED TRUE`；但 Firefox 要求硬件 WebRender，容器里是 `WebRender (Software)`（virgl 被判 swrast 被屏蔽），`FFMPEG: Hardware WebRender is off, VAAPI is disabled`，因此不实际走硬解 |
+| Firefox/Zen | `mfxtest vaapi` 探针经本驱动返回 `VAAPI_SUPPORTED TRUE`。默认 pref 里 `gfx.webrender.software=true` 会把合成钉在软件 WebRender → `FFMPEG: Hardware WebRender is off, VAAPI is disabled`。把 `gfx.webrender.software=false` + `gfx.webrender.all=true` 后 about:support 变 `Compositing: WebRender`（硬件），FFmpeg 真的来调本驱动（驱动日志有 `END pic ... cap PIX`）。**新卡点**：`CreateImageVAAPI(): failed to get VideoFrameSurface`，GFX 日志 `DMABufSurface::UseDmaBufGL(): no EXT_image_dma_buf_import.` —— virgl 的 EGL 没有 dma-buf 导入扩展，FFmpeg 拿不到可用的 DMABufSurface，退回软件解码 |
 
 在 Zen 上做过的临时绕过（临时 profile，不影响正常浏览）：
 - 用 python 包装 `/opt/zen-browser/gfxtest`（备份原文件为 `gfxtest.real`）把 `glxtest`
