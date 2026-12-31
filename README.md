@@ -29,8 +29,18 @@
    "未开始"会丢 SPS → 之后所有帧 `need_seq_header=1, fail=-1`）。
 6. OUTPUT S_FMT 的 width/height 传 0x0 也可以，驱动按 SPS 自己更新。
 
+## VA-API 驱动（`va/`）
+
+`va/mtk_va.c` 单文件 VA-API 驱动，把 `/dev/video3` 的 V4L2 stateful 解码包成 VA-API
+（H.264 VLD）。ffmpeg `-hwaccel vaapi` 解 1080p/640p 与软解 **NV12 逐字节一致**。
+用法、踩坑与浏览器现状见 [`va/README.md`](va/README.md)。
+
+```sh
+gcc -O2 -fPIC -shared -o mtk_va_drv_video.so va/mtk_va.c
+LIBVA_DRIVER_NAME=mtk_va LIBVA_DRIVERS_PATH=$PWD ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/card0 -i in.h264 -f rawvideo -pix_fmt nv12 out.yuv
+```
+
 ## 尚未做
-- VA-API 驱动包装（要用 `v4l2_codec2` 同款思路；MTK 这代没有公开 VA-API 驱动）。
 - GStreamer 插件：`gst v4l2h264dec` 不认识 N12H / M21S，且 `extra-controls` 下发的时机偏早。
 - HEVC/VP9/AV1、10bit（P010H）用例。
 - 直接给 Mali 采样 tile（省掉 CPU 重排）。
