@@ -4824,7 +4824,7 @@ static VAStatus mtk_init_driver(VADriverContextP ctx)
     for (int i = 0; i < MAX_CTX; i++) d->ctx[i].fd = -1;
     for (int i = 0; i < MAX_SURF; i++) d->surf[i].fd = -1;
 
-    ctx->max_profiles = 4;
+    ctx->max_profiles = 5;
     ctx->max_entrypoints = 2;
     ctx->max_attributes = 8;
     ctx->max_image_formats = 2;

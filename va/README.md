@@ -114,7 +114,7 @@ Firefox 解完一两帧就 `vaSyncSurface` 等首帧，而解码器还在 DPB �
 
 ## AV1 支持
 
-- profile：`VAProfileAV1Profile0`；entrypoint 只有 VLD。V4L2 侧 `S_FMT` 像素格式用
+- profile：`VAProfileAV1Profile0`；entrypoint 只有 VLD。`ctx->max_profiles` 必须同步改成 5，否则 Firefox 的 vaapitest 拿到 n=5 却只查前 4 个，AV1 拿不到 `CODEC_HW_DEC_AV1` 位（VAAPI_HWCODECS=4112 而不是 5136），FFmpegVideoDecoder 选 `IsHardwareAccelerated=false`。V4L2 侧 `S_FMT` 像素格式用
   **`V4L2_PIX_FMT_AV1` 的 MTK 取值 `AV10`（0x30315641）** —— 主线 videodev2.h 的
   `AV01`（0x31305641）驱动不认，`G_FMT` 回读会静默变成 H.264。
 - 码流合成：从 `VADecPictureParameterBufferAV1` 合成 sequence header（KEY 帧时）+
@@ -129,4 +129,4 @@ Firefox 解完一两帧就 `vaSyncSurface` 等首帧，而解码器还在 DPB �
   正确、第二个 KEY 帧起全部画面错。
 - 验证：`ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/card0 -i t640_av1.obu
   -f rawvideo -pix_fmt nv12 va.yuv` 与软解逐字节一致（640x360 30 帧 md5
-  8da0e658…）。
+  8da0e658…）。Firefox/Zen 播 AV1：`IsHardwareAccelerated=true`，驱动日志 END av1 持续增长。
