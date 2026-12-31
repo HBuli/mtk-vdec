@@ -1518,15 +1518,21 @@ static VAStatus mtk_export_surface_handle(VADriverContextP ctx, VASurfaceID sid,
     if (o->objects[0].fd < 0) return VA_STATUS_ERROR_OPERATION_FAILED;
     o->objects[0].size = s->size;
     o->objects[0].drm_format_modifier = 0; /* LINEAR */
-    o->num_layers = 1;
-    o->layers[0].drm_format = VA_FOURCC_NV12; /* DRM_FORMAT_NV12 == 同值 */
-    o->layers[0].num_planes = 2;
+    /* Firefox 的 ImportPRIMESurfaceDescriptor() 把 num_layers 当作平面数，
+       逐层取 layers[i].drm_format/offset[0]/pitch[0]：NV12 要拆成
+       R8(Y) + GR88(UV) 两层各一平面，否则它以 NV12 出单平面 EGL attribs
+       → EGL_BAD_PARAMETER。 */
+    o->num_layers = 2;
+    o->layers[0].drm_format = 0x20203852; /* DRM_FORMAT_R8  ('R8  ') */
+    o->layers[0].num_planes = 1;
     o->layers[0].object_index[0] = 0;
-    o->layers[0].object_index[1] = 0;
     o->layers[0].offset[0] = 0;
-    o->layers[0].offset[1] = s->uv_off;
     o->layers[0].pitch[0] = s->pitch;
-    o->layers[0].pitch[1] = s->pitch;
+    o->layers[1].drm_format = 0x38385247; /* DRM_FORMAT_GR88 ('GR88') */
+    o->layers[1].num_planes = 1;
+    o->layers[1].object_index[0] = 0;
+    o->layers[1].offset[0] = s->uv_off;
+    o->layers[1].pitch[0] = s->pitch;
     return VA_STATUS_SUCCESS;
 }
 

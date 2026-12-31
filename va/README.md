@@ -49,10 +49,40 @@ md5sum va.yuv sw.yuv
 | 浏览器 | 结论 |
 |---|---|
 | Arch chromium 159 | 该包 `use_vaapi=false` 编译，二进制里没有 VA-API 代码，走不了本驱动 |
-| Firefox/Zen | `mfxtest vaapi` 探针经本驱动返回 `VAAPI_SUPPORTED TRUE`。默认 pref 里 `gfx.webrender.software=true` 会把合成钉在软件 WebRender → `FFMPEG: Hardware WebRender is off, VAAPI is disabled`。把 `gfx.webrender.software=false` + `gfx.webrender.all=true` 后 about:support 变 `Compositing: WebRender`（硬件），FFmpeg 真的来调本驱动（驱动日志有 `END pic ... cap PIX`）。**新卡点**：`CreateImageVAAPI(): failed to get VideoFrameSurface`，GFX 日志 `DMABufSurface::UseDmaBufGL(): no EXT_image_dma_buf_import.` —— virgl 的 EGL 没有 dma-buf 导入扩展，FFmpeg 拿不到可用的 DMABufSurface，退回软件解码 |
+| Firefox/Zen 1.26b | **硬解跑通**（见下） |
 
-在 Zen 上做过的临时绕过（临时 profile，不影响正常浏览）：
-- 用 python 包装 `/opt/zen-browser/gfxtest`（备份原文件为 `gfxtest.real`）把 `glxtest`
-  输出的 `MESA_ACCELERATED` 改成 `TRUE` 并补 `DRM_RENDERDEVICE=/dev/dri/card0`；
-- 启动时带 `LIBVA_DRIVER_NAME=mtk_va LIBVA_DRIVERS_PATH=~/mtk-va MOZ_DISABLE_RDD_SANDBOX=1`。
-- 结果仍被软件 WebRender 的硬件解码门槛挡住（`about:support` → Compositing: WebRender (Software)）。
+### Firefox（Zen）+ 本驱动的打通配方（临时 profile，未写进系统默认）
+
+环境：
+- `LIBVA_DRIVER_NAME=mtk_va` `LIBVA_DRIVERS_PATH=$HOME/mtk-va` `MOZ_DISABLE_RDD_SANDBOX=1`
+- `GALLIUM_DRIVER=llvmpipe`：virgl 的 EGL 没有 `EGL_EXT_image_dma_buf_import`，
+  FFmpeg 的 `CreateImageVAAPI → DMABufSurfaceYUV::CreateTexture` 必须它；
+  llvmpipe 有。代价是 GL 变软件，得靠下面的 gfxtest 包装骗过 gfxInfo 的
+  `mIsAccelerated` 判定（`RENDERER` 里带 `llvmpipe` / `softpipe` 会被判成 false）。
+- 包装 `/opt/zen-browser/gfxtest`（`gfxtest.real` 是原件）：glx 子命令输出里
+  `MESA_ACCELERATED→TRUE`、`RENDERER→Mesa -- virgl (Mali-G925-Immortalis MC12)`、
+  `DRI_DRIVER→virgl`、`DRM_RENDERDEVICE→/dev/dri/card0`；
+  否则 `HARDWARE_VIDEO_DECODING` 被 `FEATURE_FAILURE_VIDEO_DECODING_TEST_FAILED` 屏蔽。
+- user.js：
+  `media.ffmpeg.vaapi.enabled=true`、`media.hardware-video-decoding.enabled=true`、
+  `media.hardware-video-decoding.force-enabled=true`、
+  `widget.dmabuf.enabled=true`、`widget.dmabuf.force-enabled=true`、
+  `gfx.webrender.all=true`、`gfx.webrender.software=false`
+  （`gfx.webrender.software=true` 会把合成钉在软件 WebRender →
+  `Hardware WebRender is off, VAAPI is disabled`）。
+
+驱动侧必须导出的描述符形状（Firefox 的 `ImportPRIMESurfaceDescriptor` 把
+`num_layers` 当平面数、每层只取 `offset[0]/pitch[0]`）：NV12 要拆成
+**两层** `layers[0].drm_format=DRM_FORMAT_R8(0x20203852) offset 0`、
+`layers[1].drm_format=DRM_FORMAT_GR88(0x38385247) offset uv_off`，各 1 平面、
+同一个 object fd（linear，modifier 0）。若按常规 VA 写法出 1 层 NV12 两平面，
+Firefox 会以 NV12 出单平面 EGL attribs → `EGLImageKHR creation failed,
+EGL bad parameter` → `CreateImageVAAPI(): failed to get VideoFrameSurface`。
+
+验证（`MOZ_LOG=FFmpegVideo:5,Dmabuf:5`，日志模块名就是 `Dmabuf`）：
+- `FFmpegVideoDecoder, init, IsHardwareAccelerated=true` 且**没有**第二条
+  `IsHardwareAccelerated=false`；驱动日志 `/tmp/mtkva_zen.log` 的 `cap PIX seq`
+  持续推进；
+- `Dmabuf` 日志出现 `ImportSurfaceDescriptor ... plane 0 fd ... format 20203852 /
+  plane 1 ... format 38385247`，无 EGL 报错。
+
