@@ -32,7 +32,7 @@
 ## VA-API 驱动（`va/`）
 
 `va/mtk_va.c` 单文件 VA-API 驱动，把 `/dev/video3` 的 V4L2 stateful 解码包成 VA-API
-（H.264 VLD）。ffmpeg `-hwaccel vaapi` 解 1080p/640p 与软解 **NV12 逐字节一致**。
+（H.264 VLD + HEVC Main VLD）。ffmpeg `-hwaccel vaapi` 解 1080p/640p 与软解 **NV12 逐字节一致**。
 用法、踩坑与浏览器现状见 [`va/README.md`](va/README.md)。
 
 ```sh

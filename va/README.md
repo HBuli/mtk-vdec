@@ -1,7 +1,7 @@
 # va/mtk_va.c — MT6991 V4L2 stateful → VA-API 驱动
 
-单文件 VA-API 驱动：把 `/dev/video3`（`mtk-vcodec-dec`，stateful H.264）包成 VA-API，
-供 ffmpeg / mpv 等 VA-API 客户端使用。H.264 VLD 可用；HEVC/VP9/AV1 未做。
+单文件 VA-API 驱动：把 `/dev/video3`（`mtk-vcodec-dec`，stateful H.264/HEVC）包成 VA-API，
+供 ffmpeg / mpv / Firefox 等 VA-API 客户端使用。H.264 与 HEVC Main VLD 可用；VP9/AV1、HEVC Main10 未做。
 
 ## 编译
 
@@ -41,8 +41,10 @@ md5sum va.yuv sw.yuv
 3. **EOS 排水**：`DEC_CMD_STOP` 之后 `DQBUF` 可能返回 `EPIPE`，且最后一帧时间戳可能为 0；
    要能兜底把最后一帧归给唯一 pending 的 surface，并停止重复尝试 DQBUF。
 4. 帧时长/时间戳要用调用方 surface 的 seq 映射（内部 seq 递增，时间戳只作身份）。
-5. `vaQueryConfigProfiles` 只暴露 H.264（ConstrainedBaseline / Main / High），
-   entrypoint 只有 VLD。
+5. `vaQueryConfigProfiles` 暴露 H.264（ConstrainedBaseline / Main / High）和
+   HEVC Main，entrypoint 只有 VLD。HEVC 的 VPS/SPS/PPS 是驱动按
+   `VAPictureParameterBufferHEVC` 重新合成的（VA 不给原始参数集字节）；
+   `num_short_term_ref_pic_sets > 0` 时直接拒（VA 只给个数不给内容）。
 
 ## 浏览器现状（2026-12-31 平板实测）
 
@@ -86,3 +88,20 @@ EGL bad parameter` → `CreateImageVAAPI(): failed to get VideoFrameSurface`。
 - `Dmabuf` 日志出现 `ImportSurfaceDescriptor ... plane 0 fd ... format 20203852 /
   plane 1 ... format 38385247`，无 EGL 报错。
 
+
+## HEVC（H.265）支持
+
+解码管线和 H.264 共用（V4L2 状态解码 `/dev/video3`、dmabuf surface、Firefox
+两层 R8/GR88 描述符导出）。差异只有两处：
+
+- `v4l2_init` 的 `S_FMT` 像素格式按 profile 切到 `V4L2_PIX_FMT_HEVC`；
+- 码流组装：从 `VAPictureParameterBufferHEVC` 合成 VPS/SPS/PPS（nal 类型 32/33/34）
+  再拼 slice；keyframe 或参数变化时重发参数集。`VASliceParameterBufferHEVC` 的
+  `slice_data_size` 切 slice 数据。
+
+已验证（平板，ffmpeg `-hwaccel vaapi`）：
+- 640x360 30 帧 Main（x265，B 帧）与软解 NV12 逐字节一致（md5 35e79c2b…）；
+- 1920x1080 30 帧 Main 与软解一致（md5 e6be1560…），驱动日志 `END pic` 计数 30。
+
+限制：只暴露 HEVC Main（8bit 4:2:0）；Main10 需要 10bit capture 格式转换，未做；
+`num_short_term_ref_pic_sets > 0` 的码流会拒绝（回落软解）。

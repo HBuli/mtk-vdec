@@ -135,6 +135,13 @@ struct mtk_context {
     uint8_t *sdata; size_t sdlen, sdcap;
     uint8_t last_sps[256]; size_t last_sps_len;
     uint8_t last_pps[256]; size_t last_pps_len;
+    /* HEVC */
+    VAPictureParameterBufferHEVC hpp;
+    int have_hpp;
+    VASliceParameterBufferHEVC *hsp; unsigned nhsp, cap_hsp;
+    uint8_t last_vps[512]; size_t last_vps_len;
+    uint8_t last_hsps[512]; size_t last_hsps_len;
+    uint8_t last_hpps[512]; size_t last_hpps_len;
     int logged_sps;
     uint64_t pics_in, pics_out;
     int pad_enabled;
@@ -352,6 +359,172 @@ static size_t build_pps_rbsp(const VAPictureParameterBufferH264 *pp,
     return bw.ovf ? 0 : bw_bytes(&bw);
 }
 
+/* ------------------------------------------- HEVC：由 VA 参数合成 VPS/SPS/PPS
+ * VA-API 只给已解析的结构体，不给原始参数集字节；V4L2 解码器要 Annex B 码流，
+ * 所以按 H.265 语法把 VPS/SPS/PPS 重新写出来（字段推导见各注释）。
+ * 唯一的硬性拒绝条件：num_short_term_ref_pic_sets > 0（VA 只给个数不给内容）。 */
+static unsigned hevc_profile_idc(VAProfile profile)
+{
+    return profile == VAProfileHEVCMain10 ? 2u : 1u;
+}
+static unsigned hevc_level_idc(unsigned w, unsigned h)
+{
+    unsigned luma = w * h;
+    if (luma <=   36864) return 30;
+    if (luma <=  122880) return 60;
+    if (luma <=  245760) return 63;
+    if (luma <=  552960) return 90;
+    if (luma <=  983040) return 93;
+    if (luma <= 2228224) return 120;
+    if (luma <= 8912896) return 150;
+    return 180;
+}
+static void hevc_put_ptl(struct bw *b, VAProfile profile, unsigned w, unsigned h)
+{
+    unsigned pidc = hevc_profile_idc(profile);
+    bw_bits(b, 0, 2); bw_bit(b, 0); bw_bits(b, pidc, 5);
+    for (int i = 0; i < 32; i++) bw_bit(b, i == (int)pidc);
+    bw_bit(b, 1); bw_bit(b, 0); bw_bit(b, 0); bw_bit(b, 1);
+    bw_bits(b, 0, 22); bw_bits(b, 0, 21); bw_bit(b, 0);
+    bw_bits(b, hevc_level_idc(w, h), 8);
+}
+static size_t build_hevc_vps_rbsp(const VAPictureParameterBufferHEVC *pp,
+                                  VAProfile profile, uint8_t *out, size_t cap)
+{
+    struct bw bw; bw_init(&bw, out, cap);
+    bw_bits(&bw, 0, 4); bw_bits(&bw, 3, 2); bw_bits(&bw, 0, 6); bw_bits(&bw, 0, 3);
+    bw_bit(&bw, 1); bw_bits(&bw, 0xFFFF, 16);
+    hevc_put_ptl(&bw, profile, pp->pic_width_in_luma_samples, pp->pic_height_in_luma_samples);
+    bw_bit(&bw, 0);
+    bw_ue(&bw, pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, pp->pic_fields.bits.NoPicReorderingFlag ? 0u
+                       : (unsigned)pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, 0);
+    bw_bits(&bw, 0, 6); bw_ue(&bw, 0);
+    bw_bit(&bw, 0); bw_bit(&bw, 0);
+    bw_trailing(&bw);
+    return bw.ovf ? 0 : bw_bytes(&bw);
+}
+static size_t build_hevc_sps_rbsp(const VAPictureParameterBufferHEVC *pp,
+                                  VAProfile profile, uint8_t *out, size_t cap)
+{
+    struct bw bw; bw_init(&bw, out, cap);
+    bw_bits(&bw, 0, 4); bw_bits(&bw, 0, 3); bw_bit(&bw, 1);
+    hevc_put_ptl(&bw, profile, pp->pic_width_in_luma_samples, pp->pic_height_in_luma_samples);
+    bw_ue(&bw, 0);
+    bw_ue(&bw, pp->pic_fields.bits.chroma_format_idc);
+    if (pp->pic_fields.bits.chroma_format_idc == 3)
+        bw_bit(&bw, pp->pic_fields.bits.separate_colour_plane_flag);
+    bw_ue(&bw, pp->pic_width_in_luma_samples);
+    bw_ue(&bw, pp->pic_height_in_luma_samples);
+    bw_bit(&bw, 0); /* conformance_window_flag：VA 不给裁剪窗口 */
+    bw_ue(&bw, pp->bit_depth_luma_minus8);
+    bw_ue(&bw, pp->bit_depth_chroma_minus8);
+    bw_ue(&bw, pp->log2_max_pic_order_cnt_lsb_minus4);
+    bw_bit(&bw, 0);
+    bw_ue(&bw, pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, pp->pic_fields.bits.NoPicReorderingFlag ? 0u
+                       : (unsigned)pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, 0);
+    bw_ue(&bw, pp->log2_min_luma_coding_block_size_minus3);
+    bw_ue(&bw, pp->log2_diff_max_min_luma_coding_block_size);
+    bw_ue(&bw, pp->log2_min_transform_block_size_minus2);
+    bw_ue(&bw, pp->log2_diff_max_min_transform_block_size);
+    bw_ue(&bw, pp->max_transform_hierarchy_depth_inter);
+    bw_ue(&bw, pp->max_transform_hierarchy_depth_intra);
+    bw_bit(&bw, pp->pic_fields.bits.scaling_list_enabled_flag);
+    if (pp->pic_fields.bits.scaling_list_enabled_flag) bw_bit(&bw, 0);
+    bw_bit(&bw, pp->pic_fields.bits.amp_enabled_flag);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.sample_adaptive_offset_enabled_flag);
+    bw_bit(&bw, pp->pic_fields.bits.pcm_enabled_flag);
+    if (pp->pic_fields.bits.pcm_enabled_flag) {
+        bw_bits(&bw, pp->pcm_sample_bit_depth_luma_minus1, 4);
+        bw_bits(&bw, pp->pcm_sample_bit_depth_chroma_minus1, 4);
+        bw_ue(&bw, pp->log2_min_pcm_luma_coding_block_size_minus3);
+        bw_ue(&bw, pp->log2_diff_max_min_pcm_luma_coding_block_size);
+        bw_bit(&bw, pp->pic_fields.bits.pcm_loop_filter_disabled_flag);
+    }
+    bw_ue(&bw, pp->num_short_term_ref_pic_sets);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.long_term_ref_pics_present_flag);
+    if (pp->slice_parsing_fields.bits.long_term_ref_pics_present_flag)
+        bw_ue(&bw, pp->num_long_term_ref_pic_sps);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.sps_temporal_mvp_enabled_flag);
+    bw_bit(&bw, pp->pic_fields.bits.strong_intra_smoothing_enabled_flag);
+    bw_bit(&bw, 0); /* vui_parameters_present_flag */
+    bw_bit(&bw, 0); /* sps_extension_present_flag */
+    bw_trailing(&bw);
+    return bw.ovf ? 0 : bw_bytes(&bw);
+}
+static size_t build_hevc_pps_rbsp(const VAPictureParameterBufferHEVC *pp,
+                                  uint8_t *out, size_t cap)
+{
+    struct bw bw; bw_init(&bw, out, cap);
+    bw_ue(&bw, 0); bw_ue(&bw, 0);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.dependent_slice_segments_enabled_flag);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.output_flag_present_flag);
+    bw_bits(&bw, pp->num_extra_slice_header_bits, 3);
+    bw_bit(&bw, pp->pic_fields.bits.sign_data_hiding_enabled_flag);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.cabac_init_present_flag);
+    bw_ue(&bw, pp->num_ref_idx_l0_default_active_minus1);
+    bw_ue(&bw, pp->num_ref_idx_l1_default_active_minus1);
+    bw_se(&bw, pp->init_qp_minus26);
+    bw_bit(&bw, pp->pic_fields.bits.constrained_intra_pred_flag);
+    bw_bit(&bw, pp->pic_fields.bits.transform_skip_enabled_flag);
+    bw_bit(&bw, pp->pic_fields.bits.cu_qp_delta_enabled_flag);
+    if (pp->pic_fields.bits.cu_qp_delta_enabled_flag)
+        bw_ue(&bw, pp->diff_cu_qp_delta_depth);
+    bw_se(&bw, pp->pps_cb_qp_offset);
+    bw_se(&bw, pp->pps_cr_qp_offset);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.pps_slice_chroma_qp_offsets_present_flag);
+    bw_bit(&bw, pp->pic_fields.bits.weighted_pred_flag);
+    bw_bit(&bw, pp->pic_fields.bits.weighted_bipred_flag);
+    bw_bit(&bw, pp->pic_fields.bits.transquant_bypass_enabled_flag);
+    bw_bit(&bw, pp->pic_fields.bits.tiles_enabled_flag);
+    bw_bit(&bw, pp->pic_fields.bits.entropy_coding_sync_enabled_flag);
+    if (pp->pic_fields.bits.tiles_enabled_flag) {
+        bw_ue(&bw, pp->num_tile_columns_minus1);
+        bw_ue(&bw, pp->num_tile_rows_minus1);
+        bw_bit(&bw, 0);
+        for (int i = 0; i < pp->num_tile_columns_minus1; i++)
+            bw_ue(&bw, pp->column_width_minus1[i]);
+        for (int i = 0; i < pp->num_tile_rows_minus1; i++)
+            bw_ue(&bw, pp->row_height_minus1[i]);
+        bw_bit(&bw, pp->pic_fields.bits.loop_filter_across_tiles_enabled_flag);
+    }
+    bw_bit(&bw, pp->pic_fields.bits.pps_loop_filter_across_slices_enabled_flag);
+    int dbf_ctrl = pp->slice_parsing_fields.bits.deblocking_filter_override_enabled_flag ||
+                   pp->slice_parsing_fields.bits.pps_disable_deblocking_filter_flag ||
+                   pp->pps_beta_offset_div2 || pp->pps_tc_offset_div2;
+    bw_bit(&bw, dbf_ctrl);
+    if (dbf_ctrl) {
+        bw_bit(&bw, pp->slice_parsing_fields.bits.deblocking_filter_override_enabled_flag);
+        bw_bit(&bw, pp->slice_parsing_fields.bits.pps_disable_deblocking_filter_flag);
+        if (!pp->slice_parsing_fields.bits.pps_disable_deblocking_filter_flag) {
+            bw_se(&bw, pp->pps_beta_offset_div2);
+            bw_se(&bw, pp->pps_tc_offset_div2);
+        }
+    }
+    bw_bit(&bw, 0); /* pps_scaling_list_data_present_flag */
+    bw_bit(&bw, pp->slice_parsing_fields.bits.lists_modification_present_flag);
+    bw_ue(&bw, pp->log2_parallel_merge_level_minus2);
+    bw_bit(&bw, pp->slice_parsing_fields.bits.slice_segment_header_extension_present_flag);
+    bw_bit(&bw, 0); /* pps_extension_present_flag */
+    bw_trailing(&bw);
+    return bw.ovf ? 0 : bw_bytes(&bw);
+}
+static size_t emit_hevc_nalu(unsigned type, const uint8_t *rbsp, size_t n,
+                             uint8_t *out, size_t cap)
+{
+    if (!n || cap < 7) return 0;
+    out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1;
+    out[4] = (uint8_t)((type & 0x3f) << 1);
+    out[5] = 1;
+    size_t m = rbsp_escape(rbsp, n, out + 6, cap - 6);
+    return m ? 6 + m : 0;
+}
+
+/* ------------------------------------------------------------- dma-buf */
+
 /* ------------------------------------------------------------- dma-buf */
 static int dma_heap_alloc(size_t size)
 {
@@ -513,6 +686,8 @@ static int out_setup(struct mtk_context *c)
     return 0;
 }
 
+static int is_hevc_profile(VAProfile p);
+
 static int v4l2_init(struct mtk_context *c)
 {
     if (c->v4l2_ready) return 0;
@@ -532,7 +707,8 @@ static int v4l2_init(struct mtk_context *c)
     memset(&fo, 0, sizeof fo);
     fo.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
     fo.fmt.pix_mp.width = 0; fo.fmt.pix_mp.height = 0;
-    fo.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+    fo.fmt.pix_mp.pixelformat = is_hevc_profile(c->profile) ? V4L2_PIX_FMT_HEVC
+                                                           : V4L2_PIX_FMT_H264;
     fo.fmt.pix_mp.num_planes = 1;
     fo.fmt.pix_mp.plane_fmt[0].sizeimage = OUT_SIZEIMAGE;
     if (xioctl(c->fd, VIDIOC_S_FMT, &fo)) { L("S_FMT out: %s\n", strerror(errno)); return -1; }
@@ -757,9 +933,69 @@ static int au_append(struct au_buf *a, const void *d, size_t n)
 }
 static const uint8_t k_sc[4] = { 0, 0, 0, 1 };
 
+static int is_hevc_profile(VAProfile p)
+{
+    return p == VAProfileHEVCMain || p == VAProfileHEVCMain10;
+}
+
+static int build_au_hevc(struct mtk_context *c, struct au_buf *a)
+{
+    uint8_t rbsp[512], nalu[1024];
+    uint8_t vps[1024], sps[1024], pps[1024];
+    size_t vn = 0, sn = 0, pn = 0, l;
+    l = build_hevc_vps_rbsp(&c->hpp, c->profile, rbsp, sizeof rbsp);
+    if (l) { vn = emit_hevc_nalu(32, rbsp, l, nalu, sizeof nalu); if (vn) memcpy(vps, nalu, vn); }
+    l = build_hevc_sps_rbsp(&c->hpp, c->profile, rbsp, sizeof rbsp);
+    if (l) { sn = emit_hevc_nalu(33, rbsp, l, nalu, sizeof nalu); if (sn) memcpy(sps, nalu, sn); }
+    l = build_hevc_pps_rbsp(&c->hpp, rbsp, sizeof rbsp);
+    if (l) { pn = emit_hevc_nalu(34, rbsp, l, nalu, sizeof nalu); if (pn) memcpy(pps, nalu, pn); }
+    if (!vn || !sn || !pn) L("hevc params build failed vn=%zu sn=%zu pn=%zu\n", vn, sn, pn);
+
+    int is_idr = 0;
+    if (c->sdlen) {
+        unsigned t = (c->sdata[0] >> 1) & 0x3f;
+        is_idr = (t == 19 || t == 20 || t == 21);
+    }
+    int changed = (vn != c->last_vps_len) || memcmp(vps, c->last_vps, vn) ||
+                  (sn != c->last_hsps_len) || memcmp(sps, c->last_hsps, sn) ||
+                  (pn != c->last_hpps_len) || memcmp(pps, c->last_hpps, pn);
+    int need_params = c->pics_in == 0 || changed || is_idr || c->need_csd;
+    if (c->need_csd) c->need_csd = 0;
+    if (need_params) {
+        if (vn && au_append(a, vps, vn)) return -1;
+        if (sn && au_append(a, sps, sn)) return -1;
+        if (pn && au_append(a, pps, pn)) return -1;
+        if (vn <= sizeof c->last_vps && sn <= sizeof c->last_hsps && pn <= sizeof c->last_hpps) {
+            memcpy(c->last_vps, vps, vn); c->last_vps_len = vn;
+            memcpy(c->last_hsps, sps, sn); c->last_hsps_len = sn;
+            memcpy(c->last_hpps, pps, pn); c->last_hpps_len = pn;
+        }
+        if (!c->logged_sps) {
+            c->logged_sps = 1;
+            L("hevc first VPS (%zu) SPS (%zu) PPS (%zu) idr=%d\n", vn, sn, pn, is_idr);
+        }
+    }
+    size_t total = 0;
+    for (unsigned i = 0; i < c->nhsp; i++) total += c->hsp[i].slice_data_size;
+    if (c->nhsp == 0 || total == 0 || total > c->sdlen) {
+        if (au_append(a, k_sc, 4)) return -1;
+        if (au_append(a, c->sdata, c->sdlen)) return -1;
+        return 0;
+    }
+    const uint8_t *p = c->sdata;
+    for (unsigned i = 0; i < c->nhsp; i++) {
+        size_t dl = c->hsp[i].slice_data_size;
+        if (au_append(a, k_sc, 4)) return -1;
+        if (au_append(a, p, dl)) return -1;
+        p += dl;
+    }
+    return 0;
+}
+
 static int build_au(struct mtk_context *c, struct au_buf *a)
 {
     a->len = 0;
+    if (is_hevc_profile(c->profile)) return build_au_hevc(c, a);
     unsigned mw = (unsigned)c->pp.picture_width_in_mbs_minus1 + 1;
     unsigned mh = (unsigned)c->pp.picture_height_in_mbs_minus1 + 1;
     (void)mw; (void)mh;
@@ -824,6 +1060,7 @@ static void context_reset_picture(struct mtk_context *c)
 {
     c->have_pp = 0; c->have_iq = 0; c->have_sp = 0;
     c->nsp = 0; c->sdlen = 0;
+    c->have_hpp = 0; c->nhsp = 0;
 }
 
 static void context_destroy(struct mtk_context *c)
@@ -844,7 +1081,7 @@ static void context_destroy(struct mtk_context *c)
         if (si >= 0 && si < MAX_SURF && G->surf[si].producer == c)
             G->surf[si].pending = 0;
     }
-    free(c->sp); free(c->sdata);
+    free(c->sp); free(c->sdata); free(c->hsp); c->hsp = NULL;
     memset(c, 0, sizeof *c);
     c->fd = -1;
 }
@@ -870,6 +1107,7 @@ static VAStatus mtk_terminate(VADriverContextP ctx)
 
 static const VAProfile k_profiles[] = {
     VAProfileH264ConstrainedBaseline, VAProfileH264Main, VAProfileH264High,
+    VAProfileHEVCMain,
 };
 static int profile_ok(VAProfile p)
 {
@@ -1145,7 +1383,12 @@ static VAStatus mtk_render_picture(VADriverContextP ctx, VAContextID cid,
         if (!b) return VA_STATUS_ERROR_INVALID_BUFFER;
         switch (b->type) {
         case VAPictureParameterBufferType:
-            if (b->data && b->size >= sizeof(c->pp)) {
+            if (is_hevc_profile(c->profile)) {
+                if (b->data && b->size >= sizeof(c->hpp)) {
+                    memcpy(&c->hpp, b->data, sizeof(c->hpp));
+                    c->have_hpp = 1;
+                }
+            } else if (b->data && b->size >= sizeof(c->pp)) {
                 memcpy(&c->pp, b->data, sizeof(c->pp));
                 c->have_pp = 1;
             }
@@ -1158,6 +1401,20 @@ static VAStatus mtk_render_picture(VADriverContextP ctx, VAContextID cid,
             break;
         case VASliceParameterBufferType: {
             unsigned cnt = b->num_elements;
+            if (is_hevc_profile(c->profile)) {
+                if (cnt == 0 && b->size) cnt = b->size / sizeof(VASliceParameterBufferHEVC);
+                if (c->nhsp + cnt > c->cap_hsp) {
+                    unsigned nc = c->cap_hsp ? c->cap_hsp : 16;
+                    while (nc < c->nhsp + cnt) nc *= 2;
+                    VASliceParameterBufferHEVC *np = realloc(c->hsp, nc * sizeof *np);
+                    if (!np) return VA_STATUS_ERROR_ALLOCATION_FAILED;
+                    c->hsp = np; c->cap_hsp = nc;
+                }
+                if (cnt) memcpy(c->hsp + c->nhsp, b->data, cnt * sizeof(VASliceParameterBufferHEVC));
+                c->nhsp += cnt;
+                c->have_sp = 1;
+                break;
+            }
             if (cnt == 0 && b->size) cnt = b->size / sizeof(VASliceParameterBufferH264);
             if (c->nsp + cnt > c->cap_sp) {
                 unsigned nc = c->cap_sp;
@@ -1198,7 +1455,14 @@ static VAStatus mtk_end_picture(VADriverContextP ctx, VAContextID cid)
     struct mtk_context *c = &d->ctx[ci];
     if (!c->in_picture) return VA_STATUS_ERROR_INVALID_CONTEXT;
     c->in_picture = 0;
-    if (!c->have_pp) { L("end: no picture param\n"); return VA_STATUS_ERROR_INVALID_PARAMETER; }
+    if (is_hevc_profile(c->profile)) {
+        if (!c->have_hpp || c->hpp.num_short_term_ref_pic_sets > 0) {
+            L("end: hevc pp missing or unsupported rps=%u\n", (unsigned)c->hpp.num_short_term_ref_pic_sets);
+            return VA_STATUS_ERROR_INVALID_PARAMETER;
+        }
+    } else if (!c->have_pp) {
+        L("end: no picture param\n"); return VA_STATUS_ERROR_INVALID_PARAMETER;
+    }
 
     if (v4l2_init(c)) return VA_STATUS_ERROR_OPERATION_FAILED;
 
