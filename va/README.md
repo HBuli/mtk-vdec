@@ -1,7 +1,7 @@
 # va/mtk_va.c — MT6991 V4L2 stateful → VA-API 驱动
 
-单文件 VA-API 驱动：把 `/dev/video3`（`mtk-vcodec-dec`，stateful H.264/HEVC）包成 VA-API，
-供 ffmpeg / mpv / Firefox 等 VA-API 客户端使用。H.264 与 HEVC Main VLD 可用；VP9/AV1、HEVC Main10 未做。
+单文件 VA-API 驱动：把 `/dev/video3`（`mtk-vcodec-dec`，stateful H.264/HEVC/AV1）包成 VA-API，
+供 ffmpeg / mpv / Firefox 等 VA-API 客户端使用。H.264、HEVC Main、AV1 Main VLD 可用；VP9、HEVC Main10 未做。
 
 ## 编译
 
@@ -111,3 +111,22 @@ Firefox 解完一两帧就 `vaSyncSurface` 等首帧，而解码器还在 DPB �
 
 限制：只暴露 HEVC Main（8bit 4:2:0）；Main10 需要 10bit capture 格式转换，未做；
 `num_short_term_ref_pic_sets > 0` 的码流会拒绝（回落软解）。
+
+## AV1 支持
+
+- profile：`VAProfileAV1Profile0`；entrypoint 只有 VLD。V4L2 侧 `S_FMT` 像素格式用
+  **`V4L2_PIX_FMT_AV1` 的 MTK 取值 `AV10`（0x30315641）** —— 主线 videodev2.h 的
+  `AV01`（0x31305641）驱动不认，`G_FMT` 回读会静默变成 H.264。
+- 码流合成：从 `VADecPictureParameterBufferAV1` 合成 sequence header（KEY 帧时）+
+  OBU_FRAME（帧头 + tile group），tile 数据来自 `VASliceDataBufferType` 累积缓冲，
+  按 `VASliceParameterBufferAV1.slice_data_offset/size` 定位。
+- DPB 刷新用两趟：像素趟 refresh 写 0、`disable_frame_end_update_cdf` 强制 1 送出；
+  下一帧 EndPicture 开头先用「本帧 ref_frame_map 与上一帧的差分」反算出上一帧真实
+  refresh，重发上一帧（DPB 趟）并还原 endupd 真值，然后才送本帧像素趟。
+  修复趟必须在 build 本帧之后、送本帧像素之前（照 dmd `decode.c` 的时序）。
+- 全刷帧（KEY+show_frame / SWITCH）没有 refresh 字段，构建时要**清掉上一帧的
+  `last_refresh_bitpos`**，否则 stale 偏移会在 KEY 帧头里乱改 8 位，表现为首个 GOP
+  正确、第二个 KEY 帧起全部画面错。
+- 验证：`ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/card0 -i t640_av1.obu
+  -f rawvideo -pix_fmt nv12 va.yuv` 与软解逐字节一致（640x360 30 帧 md5
+  8da0e658…）。
