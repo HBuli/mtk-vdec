@@ -1,0 +1,5 @@
+*.o
+*.y4m
+*.raw
+mtkdec
+__pycache__/
