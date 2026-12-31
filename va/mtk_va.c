@@ -397,8 +397,8 @@ static size_t build_hevc_vps_rbsp(const VAPictureParameterBufferHEVC *pp,
     hevc_put_ptl(&bw, profile, pp->pic_width_in_luma_samples, pp->pic_height_in_luma_samples);
     bw_bit(&bw, 0);
     bw_ue(&bw, pp->sps_max_dec_pic_buffering_minus1);
-    bw_ue(&bw, pp->pic_fields.bits.NoPicReorderingFlag ? 0u
-                       : (unsigned)pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, 0); /* 与 H.264 同理：写 0 让解码器解完即出帧，
+                      避免上层 vaSyncSurface 等首帧时与 DPB 攒帧互等（死锁 3s 才 STOP） */
     bw_ue(&bw, 0);
     bw_bits(&bw, 0, 6); bw_ue(&bw, 0);
     bw_bit(&bw, 0); bw_bit(&bw, 0);
@@ -423,8 +423,8 @@ static size_t build_hevc_sps_rbsp(const VAPictureParameterBufferHEVC *pp,
     bw_ue(&bw, pp->log2_max_pic_order_cnt_lsb_minus4);
     bw_bit(&bw, 0);
     bw_ue(&bw, pp->sps_max_dec_pic_buffering_minus1);
-    bw_ue(&bw, pp->pic_fields.bits.NoPicReorderingFlag ? 0u
-                       : (unsigned)pp->sps_max_dec_pic_buffering_minus1);
+    bw_ue(&bw, 0); /* 与 H.264 同理：写 0 让解码器解完即出帧，
+                      避免上层 vaSyncSurface 等首帧时与 DPB 攒帧互等（死锁 3s 才 STOP） */
     bw_ue(&bw, 0);
     bw_ue(&bw, pp->log2_min_luma_coding_block_size_minus3);
     bw_ue(&bw, pp->log2_diff_max_min_luma_coding_block_size);

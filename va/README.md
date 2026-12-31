@@ -103,5 +103,11 @@ EGL bad parameter` → `CreateImageVAAPI(): failed to get VideoFrameSurface`。
 - 640x360 30 帧 Main（x265，B 帧）与软解 NV12 逐字节一致（md5 35e79c2b…）；
 - 1920x1080 30 帧 Main 与软解一致（md5 e6be1560…），驱动日志 `END pic` 计数 30。
 
+**HEVC 也要把 `sps_max_num_reorder_pics` 写 0**（与 H.264 的 VUI 同理）：写 DPB 上界时
+Firefox 解完一两帧就 `vaSyncSurface` 等首帧，而解码器还在 DPB 里攒帧 → 互等 3 秒后
+`DEC_CMD_STOP`，日志全是 `sync wait ... stall`，vaAPI 报 `vaSyncSurface failed`。
+写 0 后 ffmpeg 逐字节比对仍一致（x265 含 B 帧流 md5 35e79c2b…），Firefox 播 HEVC
+`IsHardwareAccelerated=true`、无 stall（344 帧 `END pic`）。
+
 限制：只暴露 HEVC Main（8bit 4:2:0）；Main10 需要 10bit capture 格式转换，未做；
 `num_short_term_ref_pic_sets > 0` 的码流会拒绝（回落软解）。
